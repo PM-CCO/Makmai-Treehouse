@@ -965,20 +965,25 @@ xlsx/xlsx.mjs:
         isInternalWrite = true;
         try { localStorage.setItem(MAIN_KEY, JSON.stringify(state)); } finally { isInternalWrite = false; }
       }
-      function addAuditEntry(action, detail, actorOverride) {
+      function addAuditEntry(action, detail, actorOverride, extra) {
         var ops = readOpsState();
         ops.auditLog = Array.isArray(ops.auditLog) ? ops.auditLog : [];
         var now = new Date();
         var t = fmtThaiDate(todayStr()) + ' ' + now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        var x = extra || {};
         ops.auditLog.unshift({
           id: uid('aud'),
           at: t,
           actor: String(actorOverride || ops.actorName || 'ผู้ดูแลระบบ').trim() || 'ผู้ดูแลระบบ',
           action: action,
-          detail: detail,
+          detail: detail || '',
+          record: x.record || detail || '-',
+          oldVal: x.oldVal !== undefined ? String(x.oldVal) : '-',
+          newVal: x.newVal !== undefined ? String(x.newVal) : (detail || '-'),
+          printLog: x.printLog || '',
           ts: Date.now()
         });
-        if (ops.auditLog.length > 200) ops.auditLog.length = 200;
+        if (ops.auditLog.length > 300) ops.auditLog.length = 300;
         writeOpsState(ops);
       }
       function detectAndLogChanges(prev, next) {
@@ -996,11 +1001,20 @@ xlsx/xlsx.mjs:
             addAuditEntry('เพิ่มการจอง', r.id + ' · ' + (r.customerName || '-') + ' (' + fmtMoney(r.totalAmount) + ' บ.)');
           } else {
             var ch = [];
-            if (old.status !== r.status) ch.push('สถานะ: ' + old.status + '→' + r.status);
-            if (Number(old.paidAmount) !== Number(r.paidAmount)) ch.push('รับเงิน: ' + fmtMoney(old.paidAmount) + '→' + fmtMoney(r.paidAmount));
-            if (Number(old.totalAmount) !== Number(r.totalAmount)) ch.push('ยอดรวม: ' + fmtMoney(old.totalAmount) + '→' + fmtMoney(r.totalAmount));
-            if (old.customerName !== r.customerName || old.phone !== r.phone || old.note !== r.note) ch.push('แก้ไขข้อมูลผู้พัก/หมายเหตุ');
-            if (ch.length) addAuditEntry('แก้ไขการจอง', r.id + ' · ' + r.customerName + ' (' + ch.join(', ') + ')');
+            var nm = r.id + ' · ' + (r.customerName || '-');
+            var pairs = [
+              ['สถานะ', old.status, r.status],
+              ['รับเงิน', fmtMoney(old.paidAmount), fmtMoney(r.paidAmount)],
+              ['ยอดรวม', fmtMoney(old.totalAmount), fmtMoney(r.totalAmount)],
+              ['ชื่อผู้พัก', old.customerName || '-', r.customerName || '-'],
+              ['เบอร์โทร', old.phone || '-', r.phone || '-'],
+              ['หมายเหตุ', old.note || '-', r.note || '-']
+            ];
+            pairs.forEach(function (p) {
+              if (String(p[1]) !== String(p[2])) {
+                addAuditEntry('แก้ไขการจอง', nm, undefined, { record: nm + ' · ' + p[0], oldVal: p[1], newVal: p[2] });
+              }
+            });
           }
         });
         var pByM = prev.monthlyExpensesByMonth || {}, nByM = next.monthlyExpensesByMonth || {};
@@ -1208,7 +1222,9 @@ xlsx/xlsx.mjs:
           '.mmo-hide-old-exp { display:none !important; }',
           'body.mmo-exp-mode header nav button:not(#mmo-nav-exp-desktop) { background:transparent !important; color:#DCE3CC !important; font-weight:600 !important; box-shadow:none !important; }',
           'body.mmo-exp-mode nav.md\\:hidden button:not(#mmo-nav-exp-mobile) { background:transparent !important; color:#DCE3CC !important; font-weight:600 !important; }',
-          '@media print { #mmo-cat-overlay, #mmo-expense-page { display:none !important; } }'
+          '@media print { #mmo-cat-overlay, #mmo-expense-page { display:none !important; } }',
+          '@page { size: A4 landscape; margin: 8mm; }',
+          '@media print { body:not(.printing-active) header, body:not(.printing-active) nav, body:not(.printing-active) #mmo-backup-banner { display:none !important; } body:not(.printing-active) main { width:100% !important; max-width:none !important; padding:0 !important; zoom:0.78; } body:not(.printing-active) main button { display:none !important; } body:not(.printing-active) main section { break-inside:avoid; } }'
         ].join('\n');
         document.head.appendChild(style);
       }
@@ -1265,8 +1281,42 @@ xlsx/xlsx.mjs:
       var lastPrepSig = '';
       var prepDate = '';
       function prepShiftDate(days) {
-        prepDate = addDaysStr(prepDate || todayStr(), days);
+        prepDate = addDaysStr(prepDate || addDaysStr(todayStr(), 2), days);
         renderDailyPrepCard(true);
+      }
+      function prepBlockHtml(main, sel, tag) {
+        var d = summarizePrepForDate(main, sel);
+        var newTents = d.checkIns.reduce(function (s, r) {
+          var q = Number(r.tentQty) || 0, pq = Number(r.presetTentQty) || 0, oq = Number(r.ownTentQty) || 0;
+          return s + (q > 0 ? q : (pq + oq));
+        }, 0);
+        var card = function (label, value, unit, bg, border, color) {
+          return '<div style="background:' + bg + ';border:1px solid ' + border + ';border-radius:10px;padding:9px 11px;">' +
+            '<div style="font-size:11px;color:' + color + ';font-weight:600;">' + label + '</div>' +
+            '<div style="font-size:20px;font-weight:800;color:#1D2415;">' + value + ' <span style="font-size:12px;font-weight:600;">' + unit + '</span></div></div>';
+        };
+        return [
+          '<div style="background:#FFFFFF;border:1px solid #D4D4C8;border-radius:14px;padding:14px;min-width:0;">',
+          '  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">',
+          '    <span style="background:#3F5320;color:#FFFFFF;padding:3px 11px;border-radius:999px;font-size:12px;font-weight:700;">' + tag + '</span>',
+          '    <span style="font-size:12.5px;font-weight:600;color:#3F5320;">' + esc(fmtThaiDate(sel)) + '</span>',
+          '  </div>',
+          '  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:10px;">',
+          '    ' + card('เตรียมอาหารเช้า', d.breakfastGuests, 'คน', '#E6F1D8', '#B7CF94', '#2E3E16'),
+          '    ' + card('เช็กเอาต์ออก', d.outGuests, 'คน', '#FFF3DC', '#EBC680', '#8A5314'),
+          '    ' + card('เข้ามาพักใหม่', d.inGuests, 'คน / ' + d.inRoomsList.length + ' ห้อง', '#E3F3EB', '#96CEB4', '#1B4D3E'),
+          '    ' + card('แขกพักค้างคืน', d.tonightGuests, 'คน', '#E0EFFA', '#93C5FD', '#1F4E6E'),
+          '    ' + card('เตรียมเต็นท์ (แขกเข้าใหม่)', newTents, 'หลัง', '#EFE8FA', '#C4B5FD', '#4E2F78'),
+          '  </div>',
+          '  <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:6px;">ห้องที่ใช้งาน: ' + esc(d.tonightRoomsList.length ? d.tonightRoomsList.join(', ') : '-') + '</div>',
+          '  <div style="font-size:12px;font-weight:700;color:#3F5320;margin:8px 0 5px;">แขกเช็กอิน' + (d.inRoomsList.length ? ' (' + esc(d.inRoomsList.join(', ')) + ')' : '') + '</div>',
+          '  <div style="display:flex;flex-direction:column;gap:5px;">' + renderPrepItemsHtml(d.checkIns, '#D6DFC0') + '</div>',
+          '  <div style="font-size:12px;font-weight:700;color:#9B641E;margin:8px 0 5px;">แขกเช็กเอาต์</div>',
+          '  <div style="display:flex;flex-direction:column;gap:5px;">' + renderPrepItemsHtml(d.checkOuts, '#EBC680') + '</div>',
+          '  <div style="font-size:12px;font-weight:700;color:#1F4E6E;margin:8px 0 5px;">รายละเอียดห้อง &amp; เต็นท์</div>',
+          '  <div style="display:flex;flex-direction:column;gap:5px;">' + renderPrepItemsHtml(d.tonight, '#C7DFEF') + '</div>',
+          '</div>'
+        ].join('\n');
       }
       function renderDailyPrepCard(force) {
         var mainEl = document.querySelector('main');
@@ -1282,11 +1332,7 @@ xlsx/xlsx.mjs:
         }
         var main = readMainState();
         var today = todayStr();
-        if (!prepDate) prepDate = today;
-        var sel = prepDate;
-        var sig = sel + '|' + (main.reservations || []).length + '|' + (main.syncedAt || '') + '|' + JSON.stringify((main.reservations || []).slice(0, 40).map(function (r) {
-          return [r.id, r.status, r.checkIn, r.checkOut, r.extraBedQty, r.guestCount, r.presetTentQty, r.ownTentQty, r.tentQty];
-        }));
+        var tomorrow = addDaysStr(today, 1);
         if (!existing || existing.parentNode !== container) {
           if (!existing) {
             existing = document.createElement('section');
@@ -1298,8 +1344,7 @@ xlsx/xlsx.mjs:
               var k = b.getAttribute('data-prep');
               if (k === 'prev') prepShiftDate(-1);
               else if (k === 'next') prepShiftDate(1);
-              else if (k === 'today') { prepDate = todayStr(); renderDailyPrepCard(true); }
-              else if (k === 'tomorrow') { prepDate = addDaysStr(todayStr(), 1); renderDailyPrepCard(true); }
+              else if (k === 'close') { prepDate = ''; renderDailyPrepCard(true); }
             });
             existing.addEventListener('change', function (e) {
               if (e.target && e.target.id === 'mmo-prep-date' && e.target.value) {
@@ -1311,47 +1356,30 @@ xlsx/xlsx.mjs:
           container.insertBefore(existing, container.children[1] || null);
           lastPrepSig = '';
         }
+        var other = prepDate && prepDate !== today && prepDate !== tomorrow ? prepDate : '';
+        var sig = [today, other, (main.reservations || []).length, main.syncedAt || '', JSON.stringify((main.reservations || []).slice(0, 40).map(function (r) {
+          return [r.id, r.status, r.checkIn, r.checkOut, r.extraBedQty, r.guestCount, r.presetTentQty, r.ownTentQty, r.tentQty];
+        }))].join('|');
         if (!force && sig === lastPrepSig && existing.innerHTML) return;
         lastPrepSig = sig;
-        var d = summarizePrepForDate(main, sel);
-        var isToday = sel === today;
-        var isTomorrow = sel === addDaysStr(today, 1);
-        var tag = isToday ? 'วันนี้' : (isTomorrow ? 'พรุ่งนี้' : 'วันที่เลือก');
-        var card = function (label, value, unit, bg, border, color) {
-          return '<div style="background:' + bg + ';border:1px solid ' + border + ';border-radius:10px;padding:9px 11px;">' +
-            '<div style="font-size:11px;color:' + color + ';font-weight:600;">' + label + '</div>' +
-            '<div style="font-size:20px;font-weight:800;color:#1D2415;">' + value + ' <span style="font-size:12px;font-weight:600;">' + unit + '</span></div></div>';
-        };
+        var blocks = prepBlockHtml(main, today, 'วันนี้') + prepBlockHtml(main, tomorrow, 'พรุ่งนี้');
+        if (other) blocks += prepBlockHtml(main, other, 'วันที่เลือก');
         var btn = function (k, t) {
           return '<button type="button" data-prep="' + k + '" class="mmo-btn" style="padding:5px 10px;">' + t + '</button>';
         };
         existing.innerHTML = [
-          '<div style="background:#FFFFFF;border:1.5px solid #8AA25C;border-radius:16px;padding:18px;">',
-          '  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">',
-          '    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">',
-          '      <strong style="font-size:15px;color:#1D2415;">สรุปเตรียมงาน &amp; แขกเข้าพัก</strong>',
-          '      <span style="background:#3F5320;color:#FFFFFF;padding:3px 11px;border-radius:999px;font-size:11.5px;font-weight:700;">' + tag + '</span>',
-          '    </div>',
+          '<div style="background:#FFFFFF;border:1.5px solid #8AA25C;border-radius:16px;padding:16px;">',
+          '  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">',
+          '    <strong style="font-size:15px;color:#1D2415;">สรุปเตรียมงาน &amp; แขกเข้าพัก</strong>',
           '    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">',
-          '      ' + btn('prev', '◀') + '<input type="date" id="mmo-prep-date" value="' + sel + '" class="mmo-input" style="padding:5px 8px;font-size:12.5px;" />' + btn('next', '▶'),
-          '      ' + btn('today', 'วันนี้') + btn('tomorrow', 'พรุ่งนี้'),
+          '      <span style="font-size:12px;font-weight:600;color:#3F5320;">ดูวันอื่น</span>',
+          '      ' + btn('prev', '◀') + '<input type="date" id="mmo-prep-date" value="' + (other || addDaysStr(today, 2)) + '" class="mmo-input" style="padding:5px 8px;font-size:12.5px;" />' + btn('next', '▶'),
+          '      ' + (other ? btn('close', 'ปิดวันอื่น') : ''),
           '    </div>',
           '  </div>',
-          '  <div style="font-size:12px;font-weight:600;color:#3F5320;margin-bottom:10px;">' + esc(fmtThaiDate(sel)) + '</div>',
-          '  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px;">',
-          '    ' + card('เตรียมอาหารเช้า', d.breakfastGuests, 'คน', '#E6F1D8', '#B7CF94', '#2E3E16'),
-          '    ' + card('เช็กเอาต์ออก', d.outGuests, 'คน', '#FFF3DC', '#EBC680', '#8A5314'),
-          '    ' + card('เข้ามาพักใหม่', d.inGuests, 'คน / ' + d.inRoomsList.length + ' ห้อง', '#E3F3EB', '#96CEB4', '#1B4D3E'),
-          '    ' + card('แขกพักค้างคืน', d.tonightGuests, 'คน', '#E0EFFA', '#93C5FD', '#1F4E6E'),
-          '    ' + card('เตรียมเต็นท์', d.tonightTotalTents, 'หลัง', '#EFE8FA', '#C4B5FD', '#4E2F78'),
+          '  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;">',
+          blocks,
           '  </div>',
-          '  <div style="font-size:12px;font-weight:600;color:#334155;margin-bottom:6px;">ห้องที่ใช้งาน: ' + esc(d.tonightRoomsList.length ? d.tonightRoomsList.join(', ') : '-') + '</div>',
-          '  <div style="font-size:12px;font-weight:700;color:#3F5320;margin:10px 0 6px;">แขกเช็กอิน' + (d.inRoomsList.length ? ' (' + esc(d.inRoomsList.join(', ')) + ')' : '') + '</div>',
-          '  <div style="display:flex;flex-direction:column;gap:6px;">' + renderPrepItemsHtml(d.checkIns, '#D6DFC0') + '</div>',
-          '  <div style="font-size:12px;font-weight:700;color:#9B641E;margin:10px 0 6px;">แขกเช็กเอาต์</div>',
-          '  <div style="display:flex;flex-direction:column;gap:6px;">' + renderPrepItemsHtml(d.checkOuts, '#EBC680') + '</div>',
-          '  <div style="font-size:12px;font-weight:700;color:#1F4E6E;margin:10px 0 6px;">รายละเอียดห้อง &amp; เต็นท์</div>',
-          '  <div style="display:flex;flex-direction:column;gap:6px;">' + renderPrepItemsHtml(d.tonight, '#C7DFEF') + '</div>',
           '</div>'
         ].join('\n');
       }
@@ -1408,28 +1436,30 @@ xlsx/xlsx.mjs:
         }
         if (sig === lastAuditSig && panel.innerHTML) return;
         lastAuditSig = sig;
-        var rows = logs.length ? logs.slice(0, 60).map(function (lg) {
-          return '<tr style="border-bottom:1px solid #EAEAE0;">' +
-            '<td style="padding:8px 10px;white-space:nowrap;color:#555B42;">' + esc(lg.at) + '</td>' +
-            '<td style="padding:8px 10px;font-weight:700;color:#3F5320;white-space:nowrap;">' + esc(lg.actor) + '</td>' +
-            '<td style="padding:8px 10px;font-weight:600;color:#242A20;white-space:nowrap;">' + esc(lg.action) + '</td>' +
-            '<td style="padding:8px 10px;color:#555B42;">' + esc(lg.detail) + '</td>' +
+        var rows = logs.length ? logs.slice(0, 80).map(function (lg) {
+          return '<tr style="border-bottom:1px solid #EAEAE0;vertical-align:top;">' +
+            '<td style="padding:8px 10px;font-weight:700;color:#3F5320;white-space:nowrap;">' + esc(lg.actor || '-') + '</td>' +
+            '<td style="padding:8px 10px;white-space:nowrap;color:#555B42;">' + esc(lg.at || '-') + '</td>' +
+            '<td style="padding:8px 10px;color:#242A20;"><div style="font-weight:700;">' + esc(lg.action || '-') + '</div><div style="color:#555B42;">' + esc(lg.record || lg.detail || '-') + '</div></td>' +
+            '<td style="padding:8px 10px;color:#9E3E37;">' + esc(lg.oldVal !== undefined ? lg.oldVal : '-') + '</td>' +
+            '<td style="padding:8px 10px;color:#1B4D3E;font-weight:600;">' + esc(lg.newVal !== undefined ? lg.newVal : '-') + '</td>' +
+            '<td style="padding:8px 10px;color:#555B42;">' + esc(lg.printLog || '-') + '</td>' +
           '</tr>';
-        }).join('') : '<tr><td colspan="4" style="padding:18px;text-align:center;color:#6B715A;">ยังไม่มีประวัติการแก้ไข</td></tr>';
+        }).join('') : '<tr><td colspan="6" style="padding:18px;text-align:center;color:#6B715A;">ยังไม่มีข้อมูลที่บันทึกไว้</td></tr>';
         panel.innerHTML = [
           '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid #EAEAE0;">',
           '  <div>',
-          '    <h3 style="font-size:15px;font-weight:700;color:#242A20;margin:0;">ตรวจสอบรายการแก้ไข (ใครแก้อะไร)</h3>',
-          '    <p style="font-size:12px;color:#555B42;margin:2px 0 0;">บันทึกอัตโนมัติทุกครั้งที่มีการเพิ่ม/แก้ไขข้อมูลการจอง ค่าใช้จ่าย และตั้งค่าระบบ</p>',
+          '    <h3 style="font-size:15px;font-weight:700;color:#242A20;margin:0;">Audit Log ตัวอย่างข้อมูลที่ควรบันทึก</h3>',
+          '    <p style="font-size:12px;color:#555B42;margin:2px 0 0;">ระบบบันทึกข้อมูลเหล่านี้ทุกครั้งที่มีการเพิ่ม แก้ไข ลบ หรือพิมพ์เอกสาร</p>',
           '  </div>',
           '  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#3B422D;">ผู้ใช้งานปัจจุบัน:',
           '    <input type="text" id="mmo-actor-input" class="mmo-input" value="' + esc(ops.actorName || 'ผู้ดูแล / ผู้จัดการ') + '" style="width:170px;" />',
           '  </label>',
           '</div>',
-          '<div style="overflow-x:auto;max-height:280px;overflow-y:auto;border:1px solid #E5E5DB;border-radius:12px;">',
+          '<div style="overflow-x:auto;max-height:320px;overflow-y:auto;border:1px solid #E5E5DB;border-radius:12px;">',
           '  <table style="width:100%;border-collapse:collapse;font-size:12px;text-align:left;">',
           '    <thead><tr style="background:#F6F7F2;border-bottom:1px solid #D4D4C8;color:#555B42;">',
-          '      <th style="padding:8px 10px;">วัน-เวลา</th><th style="padding:8px 10px;">ใคร (ผู้แก้ไข)</th><th style="padding:8px 10px;">แก้อะไร</th><th style="padding:8px 10px;">รายละเอียด</th>',
+          '      <th style="padding:8px 10px;">ผู้ใช้งาน</th><th style="padding:8px 10px;">วันที่และเวลา</th><th style="padding:8px 10px;">รายการที่แก้ไข (Record)</th><th style="padding:8px 10px;">ข้อมูลเดิม (Old Value)</th><th style="padding:8px 10px;">ข้อมูลใหม่ (New Value)</th><th style="padding:8px 10px;">พิมพ์ (Print Log)</th>',
           '    </tr></thead>',
           '    <tbody>' + rows + '</tbody>',
           '  </table>',
@@ -1448,14 +1478,21 @@ xlsx/xlsx.mjs:
         var mainEl = document.querySelector('main');
         if (!mainEl) return;
         var subNav = mainEl.querySelector('div.bg-\\[\\#EFEFE8\\].w-fit');
-        if (subNav && !subNav.querySelector('#mmo-subtab-cats')) {
-          var tabBtn = document.createElement('button');
-          tabBtn.type = 'button';
-          tabBtn.id = 'mmo-subtab-cats';
-          tabBtn.className = 'px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors text-[#3F5320] hover:bg-[#FFFFFF]';
-          tabBtn.textContent = 'หมวดรายจ่าย';
-          tabBtn.addEventListener('click', openCategoryModal);
-          subNav.appendChild(tabBtn);
+        if (subNav) {
+          var isFinanceRoute = (subNav.textContent || '').indexOf('ที่พัก') < 0;
+          var oldTab = subNav.querySelector('#mmo-subtab-cats');
+          if (isFinanceRoute) {
+            if (oldTab) oldTab.remove();
+          } else if (!oldTab) {
+            var tabBtn = document.createElement('button');
+            tabBtn.type = 'button';
+            tabBtn.id = 'mmo-subtab-cats';
+            tabBtn.className = 'px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors text-[#3F5320] hover:bg-[#FFFFFF]';
+            tabBtn.textContent = 'หมวดรายจ่าย';
+            tabBtn.addEventListener('click', openCategoryModal);
+            var secBtn = Array.from(subNav.querySelectorAll('button')).find(function (b) { return (b.textContent || '').indexOf('รหัสผ่าน') >= 0; });
+            subNav.insertBefore(tabBtn, secBtn || null);
+          }
         }
         var headings = Array.from(mainEl.querySelectorAll('h2'));
         var expHeading = headings.find(function (h) {
@@ -1542,7 +1579,6 @@ xlsx/xlsx.mjs:
               '    <h3 style="font-size:15px;font-weight:700;color:#242A20;margin:0;">สรุปรายจ่ายรายวันตามหมวดที่ตั้งค่า (' + esc(fmtThaiDate(periodKey)) + ')</h3>',
               '    <p style="font-size:12px;color:#555B42;margin:2px 0 0;">เลือกวันที่จากปฏิทินด้านบนเพื่อดูสรุป · บันทึกรายจ่ายได้ที่เมนู "บันทึกค่าใช้จ่าย"</p>',
               '  </div>',
-              '  <button type="button" id="mmo-open-cats-btn" class="mmo-btn">ตั้งค่า / เพิ่ม-ปรับหมวดรายจ่าย</button>',
               '</div>',
               '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;">' + catCards + '</div>',
               '<div style="overflow-x:auto;border:1px solid #E5E5DB;border-radius:12px;">',
@@ -1554,7 +1590,7 @@ xlsx/xlsx.mjs:
               '  </table>',
               '</div>'
             ].join('\n');
-            document.getElementById('mmo-open-cats-btn').addEventListener('click', openCategoryModal);
+            var ocb = document.getElementById('mmo-open-cats-btn'); if (ocb) ocb.addEventListener('click', openCategoryModal);
           } else {
             var list = (main.monthlyExpensesByMonth && main.monthlyExpensesByMonth[periodKey]) || [];
             list.forEach(function (item) {
@@ -1576,13 +1612,12 @@ xlsx/xlsx.mjs:
               '    <p style="font-size:12px;color:#555B42;margin:2px 0 0;">แสดงตามหมวดรายจ่ายที่ตั้งค่าไว้ สามารถแก้ไขจำนวนเงินและบันทึกได้ทันที</p>',
               '  </div>',
               '  <div style="display:flex;flex-wrap:wrap;gap:8px;">',
-              '    <button type="button" id="mmo-open-cats-btn" class="mmo-btn">ตั้งค่า / แก้ไขหมวดรายจ่าย</button>',
               '    <button type="button" id="mmo-save-period-exp" class="mmo-btn mmo-btn-primary">บันทึกรายจ่ายรายเดือน</button>',
               '  </div>',
               '</div>',
               '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;">' + rowsHtml + '</div>'
             ].join('\n');
-            document.getElementById('mmo-open-cats-btn').addEventListener('click', openCategoryModal);
+            var ocb = document.getElementById('mmo-open-cats-btn'); if (ocb) ocb.addEventListener('click', openCategoryModal);
             document.getElementById('mmo-save-period-exp').addEventListener('click', function () {
               var m = readMainState();
               var inputs = existingPanel.querySelectorAll('.mmo-exp-amt');
@@ -1675,7 +1710,7 @@ xlsx/xlsx.mjs:
             '<div style="max-width:780px;margin:0 auto;background:#FFFFFF;color:#242A20;border:1px solid #D4D4C8;border-radius:16px;padding:18px;">',
             '  <div style="font-size:14px;font-weight:700;color:#242A20;margin-bottom:10px;">รายการค่าใช้จ่ายที่บันทึกล่าสุด</div>',
             '  <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;text-align:left;">',
-            '    <thead><tr style="background:#F6F7F2;border-bottom:1px solid #D4D4C8;color:#555B42;"><th style="padding:8px 10px;">วันที่</th><th style="padding:8px 10px;">หมวดหมู่</th><th style="padding:8px 10px;text-align:right;">จำนวนเงิน</th><th style="padding:8px 10px;">ผู้บันทึก</th></tr></thead>',
+            '    <thead><tr style="background:#F6F7F2;border-bottom:1px solid #D4D4C8;color:#555B42;"><th style="padding:8px 10px;">วันที่</th><th style="padding:8px 10px;">หมวดหมู่</th><th style="padding:8px 10px;text-align:right;">จำนวนเงิน</th><th style="padding:8px 10px;">ผู้บันทึก</th><th style="padding:8px 10px;"></th></tr></thead>',
             '    <tbody id="mmo-front-bills"></tbody>',
             '  </table></div>',
             '</div>'
@@ -1703,8 +1738,8 @@ xlsx/xlsx.mjs:
           if (billsEl) {
             var bills = readOpsState().expenseBills || [];
             billsEl.innerHTML = bills.length ? bills.slice(0, 20).map(function (b) {
-              return '<tr style="border-bottom:1px solid #EAEAE0;"><td style="padding:8px 10px;white-space:nowrap;">' + esc(fmtThaiDate(b.date)) + '</td><td style="padding:8px 10px;font-weight:600;">' + esc(b.categoryLabel || b.title) + '</td><td style="padding:8px 10px;text-align:right;font-weight:700;color:#9E3E37;">' + fmtMoney(b.amount) + '</td><td style="padding:8px 10px;color:#3F5320;font-weight:600;">' + esc(b.requester || '-') + '</td></tr>';
-            }).join('') : '<tr><td colspan="4" style="padding:14px;text-align:center;color:#6B715A;">ยังไม่มีรายการบันทึกค่าใช้จ่าย</td></tr>';
+              return '<tr style="border-bottom:1px solid #EAEAE0;"><td style="padding:8px 10px;white-space:nowrap;">' + esc(fmtThaiDate(b.date)) + '</td><td style="padding:8px 10px;font-weight:600;">' + esc(b.categoryLabel || b.title) + '</td><td style="padding:8px 10px;text-align:right;font-weight:700;color:#9E3E37;">' + fmtMoney(b.amount) + '</td><td style="padding:8px 10px;color:#3F5320;font-weight:600;">' + esc(b.requester || '-') + '</td><td style="padding:8px 10px;text-align:right;"><button type="button" class="mmo-btn" data-del-bill="' + esc(b.id) + '" style="padding:3px 9px;font-size:11.5px;color:#9E3E37;">ลบ</button></td></tr>';
+            }).join('') : '<tr><td colspan="5" style="padding:14px;text-align:center;color:#6B715A;">ยังไม่มีรายการบันทึกค่าใช้จ่าย</td></tr>';
           }
         }
       }
@@ -1783,28 +1818,70 @@ xlsx/xlsx.mjs:
         var req = (document.getElementById('mmo-front-name').value || '').trim();
         if (amt <= 0) { alert('กรุณากรอกจำนวนเงินมากกว่า 0'); return; }
         if (!req) { alert('กรุณากรอกชื่อผู้บันทึก'); return; }
+        var adjId = 'exp-day-' + date + '-' + catId + '-' + Date.now();
         var ops = readOpsState();
         ops.expenseBills = Array.isArray(ops.expenseBills) ? ops.expenseBills : [];
-        ops.expenseBills.unshift({ id: uid('bill'), date: date, monthKey: date.slice(0, 7), categoryId: catId, categoryLabel: catObj.label, title: catObj.label, amount: amt, requester: req });
+        ops.expenseBills.unshift({ id: uid('bill'), adjId: adjId, date: date, monthKey: date.slice(0, 7), categoryId: catId, categoryLabel: catObj.label, title: catObj.label, amount: amt, requester: req });
         writeOpsState(ops);
         var main = readMainState();
         main.summaryAdjustments = Array.isArray(main.summaryAdjustments) ? main.summaryAdjustments : [];
         main.summaryAdjustments.unshift({
-          id: 'exp-day-' + date + '-' + catId + '-' + Date.now(), scope: 'day', periodKey: date, title: catObj.label,
+          id: adjId, scope: 'day', periodKey: date, title: catObj.label,
           extraRevenue: 0, extraExpense: amt, roomDelta: 0, roomNightsDelta: 0, tentDelta: 0, tentNightsDelta: 0,
           note: 'บันทึกโดย ' + req, updatedAt: new Date().toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })
         });
         main.syncedAt = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
         writeMainState(main);
-        addAuditEntry('บันทึกค่าใช้จ่ายรายวัน', catObj.label + ' ' + fmtMoney(amt) + ' บ. (' + fmtThaiDate(date) + ')', req);
-        triggerReactRefresh();
+        addAuditEntry('บันทึกค่าใช้จ่ายรายวัน', '', req, { record: catObj.label + ' (' + fmtThaiDate(date) + ')', oldVal: '-', newVal: fmtMoney(amt) + ' บาท' });
+        // stay on this page and clear the entry fields
         document.getElementById('mmo-front-amt').value = '';
+        document.getElementById('mmo-front-name').value = '';
         var msg = document.getElementById('mmo-front-msg');
         if (msg) {
           msg.textContent = 'บันทึกเรียบร้อยแล้ว (' + catObj.label + ' ' + fmtMoney(amt) + ' บาท โดย ' + req + ')';
           msg.style.display = 'block';
         }
-        syncExpenseNavAndPage();
+        triggerReactRefresh();
+        setExpensePageActive(true);
+      }
+      function deleteFrontExpense(billId) {
+        var ops = readOpsState();
+        var bills = Array.isArray(ops.expenseBills) ? ops.expenseBills : [];
+        var bill = bills.find(function (b) { return b.id === billId; });
+        if (!bill) return;
+        if (!window.confirm('ลบรายการ "' + (bill.categoryLabel || bill.title) + '" ' + fmtMoney(bill.amount) + ' บาท ?')) return;
+        ops.expenseBills = bills.filter(function (b) { return b.id !== billId; });
+        writeOpsState(ops);
+        var main = readMainState();
+        main.summaryAdjustments = (main.summaryAdjustments || []).filter(function (a) {
+          if (bill.adjId) return a.id !== bill.adjId;
+          return !(String(a.id).indexOf('exp-day-') === 0 && a.periodKey === bill.date && Number(a.extraExpense) === Number(bill.amount) && a.title === bill.categoryLabel);
+        });
+        main.syncedAt = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+        writeMainState(main);
+        addAuditEntry('ลบค่าใช้จ่ายรายวัน', '', undefined, { record: (bill.categoryLabel || bill.title) + ' (' + fmtThaiDate(bill.date) + ')', oldVal: fmtMoney(bill.amount) + ' บาท', newVal: '(ลบแล้ว)' });
+        triggerReactRefresh();
+        setExpensePageActive(true);
+      }
+      function bindFrontDelete() {
+        if (window.__mmoFrontDelBound) return;
+        window.__mmoFrontDelBound = true;
+        document.addEventListener('click', function (e) {
+          var b = e.target && e.target.closest ? e.target.closest('[data-del-bill]') : null;
+          if (!b) return;
+          deleteFrontExpense(b.getAttribute('data-del-bill'));
+        });
+      }
+      function hookPrintLog() {
+        if (window.__mmoPrintHooked) return;
+        window.__mmoPrintHooked = true;
+        var origPrint = window.print;
+        window.print = function () {
+          var h = document.querySelector('main h1');
+          var where = (h ? (h.textContent || '').trim() : '') || document.title;
+          addAuditEntry('พิมพ์เอกสาร', '', undefined, { record: where, printLog: 'สั่งพิมพ์: ' + where });
+          return origPrint.apply(window, arguments);
+        };
       }
 
       var LAST_BACKUP_KEY = 'makmai_last_backup_v1';
@@ -1877,6 +1954,87 @@ xlsx/xlsx.mjs:
         renderAuditPanel(grid, grid.parentNode);
       }
       var patchScheduled = false;
+
+      var bookCheckTimer = null;
+      function scheduleBookingCheck() {
+        clearTimeout(bookCheckTimer);
+        bookCheckTimer = setTimeout(syncBookingValidation, 80);
+      }
+      function bindBookingCheck() {
+        if (window.__mmoBookBound) return;
+        window.__mmoBookBound = true;
+        ['input', 'change', 'click'].forEach(function (ev) {
+          document.addEventListener(ev, scheduleBookingCheck, true);
+        });
+      }
+      function syncBookingValidation() {
+        bindBookingCheck();
+        var mainEl = document.querySelector('main');
+        if (!mainEl) return;
+        var submit = Array.from(mainEl.querySelectorAll('button')).find(function (b) {
+          return (b.textContent || '').indexOf('ยืนยันและบันทึกการจอง') >= 0;
+        });
+        Array.from(mainEl.querySelectorAll('[data-mmo-miss]')).forEach(function (el) {
+          el.style.boxShadow = '';
+          el.style.background = '';
+          el.removeAttribute('data-mmo-miss');
+        });
+        var old = document.getElementById('mmo-book-missing');
+        if (old) old.remove();
+        if (!submit) return;
+        var form = submit.closest('form') || submit.parentNode;
+        var missing = [];
+        var mark = function (el, label) {
+          if (!el) return;
+          missing.push(label);
+          el.setAttribute('data-mmo-miss', '1');
+          el.style.boxShadow = '0 0 0 2px #DC2626';
+          el.style.background = '#FEF2F2';
+        };
+        var nameInp = form.querySelector('input[placeholder="เช่น คุณสมชาย ใจดี"]');
+        if (nameInp && !nameInp.value.trim()) mark(nameInp, 'ชื่อลูกค้า');
+        var telInp = form.querySelector('input[type="tel"]');
+        if (telInp && !telInp.value.trim()) mark(telInp, 'เบอร์โทร');
+        var nightBtns = Array.from(form.querySelectorAll('button')).filter(function (b) {
+          return /^\d+ คืน$/.test((b.textContent || '').trim());
+        });
+        if (nightBtns.length && !nightBtns.some(function (b) { return (b.className || '').indexOf('bg-[#555B42]') >= 0; })) {
+          mark(nightBtns[0].parentNode, 'จำนวนคืนที่พัก');
+        }
+        var totLbl = Array.from(form.querySelectorAll('span')).find(function (e) { return (e.textContent || '').trim() === 'ยอดรวมก่อนลด'; });
+        if (totLbl && totLbl.nextElementSibling && Number((totLbl.nextElementSibling.textContent || '').replace(/[^\d]/g, '')) === 0) {
+          var roomLbl = Array.from(form.querySelectorAll('*')).find(function (e) {
+            return e.children.length === 0 && (e.textContent || '').trim().indexOf('เลือกบ้านพัก / กระโจม') === 0;
+          });
+          mark(roomLbl ? roomLbl.parentNode : null, 'บ้านพัก/กระโจม หรือเต็นท์');
+        }
+        if (missing.length) {
+          var box = document.createElement('div');
+          box.id = 'mmo-book-missing';
+          box.style.cssText = 'background:#DC2626;color:#FFFFFF;border-radius:10px;padding:10px 12px;font-size:13px;font-weight:700;margin-bottom:8px;';
+          box.textContent = '⚠ ยังกรอกไม่ครบ ลืมกรอก: ' + missing.join(' · ');
+          submit.parentNode.insertBefore(box, submit);
+        }
+      }
+      function syncSettingsCleanup() {
+        var mainEl = document.querySelector('main');
+        if (!mainEl) return;
+        var imp = Array.from(mainEl.querySelectorAll('h2')).find(function (h) { return (h.textContent || '').indexOf('นำเข้าข้อมูลจากไฟล์ Excel') >= 0; });
+        if (imp) {
+          var s = imp.closest('section');
+          if (s && s.style.display !== 'none') s.style.display = 'none';
+        }
+        Array.from(mainEl.querySelectorAll('button')).forEach(function (b) {
+          var t = (b.textContent || '').trim();
+          if (t === 'Excel' || t.indexOf('ส่งออก Excel') === 0) {
+            if (b.style.display !== 'none') b.style.display = 'none';
+          }
+        });
+        var h1 = Array.from(mainEl.querySelectorAll('h1')).find(function (h) { return (h.textContent || '').indexOf('นำเข้า / ส่งออก Excel') >= 0; });
+        if (h1) h1.textContent = 'เชื่อมต่อ Google Sheets & สำรองข้อมูล';
+        var tab = Array.from(mainEl.querySelectorAll('button')).find(function (b) { return (b.textContent || '').trim() === 'เชื่อมต่อ & นำเข้า/ส่งออก'; });
+        if (tab) tab.textContent = 'เชื่อมต่อ & สำรองข้อมูล';
+      }
       function applyAllEnhancements() {
         if (patchScheduled) return;
         patchScheduled = true;
@@ -1888,6 +2046,8 @@ xlsx/xlsx.mjs:
           syncSettingsExpenseEnhancements();
           syncAuditOnSettings();
           syncBackupBanner();
+          syncSettingsCleanup();
+          syncBookingValidation();
         });
       }
       function boot() {
@@ -1895,6 +2055,8 @@ xlsx/xlsx.mjs:
         injectStyles();
         installAuditHook();
         hookBackupTracking();
+        hookPrintLog();
+        bindFrontDelete();
         sanitizeStoredData();
         mountShell();
         applyAllEnhancements();
