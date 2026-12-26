@@ -1315,4 +1315,11 @@ xlsx/xlsx.mjs:
  title();
 })();
 </script>
+<style id="mobile-nav-fix">
+@media screen and (max-width:767px){
+ nav.fixed.bottom-0{grid-template-columns:repeat(5,minmax(0,1fr))!important;gap:2px!important;padding-left:4px!important;padding-right:4px!important}
+ nav.fixed.bottom-0 button{min-width:0;justify-content:flex-start!important;padding-left:1px;padding-right:1px;font-size:11px!important;line-height:1.35}
+ nav.fixed.bottom-0 button span{display:block;width:100%;white-space:normal;overflow:visible;overflow-wrap:anywhere;text-align:center}
+}
+</style>
 </body></html>
