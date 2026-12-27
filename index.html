@@ -1325,4 +1325,12 @@ xlsx/xlsx.mjs:
  html body nav.fixed.bottom-0 button:nth-child(5) span::after{content:"ตั้งค่า";font-size:min(11px,2.7vw)}
 }
 </style>
-</body></html>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function() {
+    navigator.serviceWorker.register('./service-worker.js');
+  });
+}
+</script>
+</body>
+</html>
