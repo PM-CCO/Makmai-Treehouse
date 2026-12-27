@@ -1360,5 +1360,17 @@ if ('serviceWorker' in navigator) {
   }
 }
 </style>
+<style id="mobile-overflow-fix">
+html{overflow-x:hidden;overflow-x:clip}
+body{overflow-x:hidden;overflow-x:clip}
+@media screen and (max-width:767px){
+  html,body,#root{max-width:100%;overflow-x:hidden!important;overflow-x:clip!important}
+  main .flex>*,main .grid>*,main [class*="grid-cols-"]>*{min-width:0!important}
+  main [class*="min-w-["]:not(table):not(.overflow-x-auto){min-width:0!important}
+  img,video,canvas,iframe{max-width:100%;height:auto}
+  svg{max-width:100%}
+  .overflow-x-auto{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+}
+</style>      
 </body>
 </html>
