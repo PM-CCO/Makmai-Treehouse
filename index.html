@@ -710,26 +710,7 @@ function apiUpdateCampingMax(payload) {
   return { ok: true };
 }
 
-function apiUpdateMonthlyExpenses(payload) {
-  const ss = getSpreadsheet_();
-  const sheet = ss.getSheetByName(SHEET_NAMES.EXPENSES);
-  const monthKey = payload.monthKey || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM');
-  const expenses = payload.expenses || [];
-  const data = sheet.getDataRange().getValues();
-  const header = data[0];
-  const kept = data.slice(1).filter((r) => String(r[0] || '').trim() !== monthKey);
-  const incoming = expenses.map((e, idx) => [
-    monthKey,
-    e.id || 'exp-' + monthKey + '-' + idx,
-    e.label || '\u0E04\u0E48\u0E32\u0E43\u0E0A\u0E49\u0E08\u0E48\u0E32\u0E22',
-    Math.max(0, Number(e.amount || 0)),
-  ]);
-  const allRows = kept.concat(incoming);
-  sheet.clearContents();
-  sheet.appendRow(header);
-  if (allRows.length > 0) sheet.getRange(2, 1, allRows.length, header.length).setValues(allRows);
-  return { ok: true };
-}
+function apiUpdateMonthlyExpenses(payload) {\n  const ss = getSpreadsheet_();\n  const defaultHeader = ['เดือน', 'รหัส', 'รายการ', 'จำนวนเงิน'];\n  const sheet = ensureSheet_(SHEET_NAMES.EXPENSES, defaultHeader);\n  const monthKey = payload.monthKey || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM');\n  const expenses = payload.expenses || [];\n  const data = sheet.getLastRow() > 0 ? sheet.getDataRange().getValues() : [defaultHeader];\n  const header = (data[0] && data[0].length >= 4 && String(data[0][0]).trim() !== '') ? data[0].slice(0, 4) : defaultHeader;\n  const kept = data.slice(1).filter((r) => String(r[0] || '').trim() !== monthKey);\n  const incoming = expenses.map((e, idx) => [\n    monthKey,\n    e.id || 'exp-' + monthKey + '-' + idx,\n    e.label || 'ค่าใช้จ่าย',\n    Math.max(0, Number(e.amount || 0)),\n  ]);\n  const allRows = kept.concat(incoming);\n  sheet.clearContents();\n  sheet.getRange(1, 1, 1, 4).setValues([header]);\n  if (allRows.length > 0) sheet.getRange(2, 1, allRows.length, 4).setValues(allRows);\n  return { ok: true };\n}
 
 function apiUpdateOffers(offers) {\n  const ss = getSpreadsheet_();\n  const sheet = ss.getSheetByName(SHEET_NAMES.OFFERS);\n  const header = sheet.getRange(1, 1, 1, 17).getValues()[0].concat(['คืนที่ (ลดคืน)', 'รูปแบบส่วนลดคืน', 'ค่าส่วนลดคืน', 'โซนห้องพัก', 'วันเช็คอินที่ใช้ได้ (JSON)']);\n  const rows = (offers || []).map((o) => [\n    o.id || '', o.title || '', o.subtitle || '', o.conditionText || '', o.ruleType || 'flat_discount',\n    o.startDate || '', o.endDate || '', o.weekdayOnly ? 'ใช่' : 'ไม่', Number(o.minNights || 1),\n    Number(o.exactGuests || 0), Number(o.minRooms || 0), Number(o.discountAmount || 0),\n    Number(o.discountPercent || 0), Number(o.secondNightDiscount || 0), Number(o.freeNights || 0),\n    o.perksText || '', o.active ? 'เปิด' : 'ปิด',\n    Number(o.nightNo || 2), o.nightMode || 'percent', Number(o.nightValue || 0), o.zone || 'all',\n    JSON.stringify(o.allowedDays || [0, 1, 2, 3, 4, 5, 6]),\n  ]);\n  sheet.clearContents();\n  sheet.appendRow(header);\n  if (rows.length > 0) sheet.getRange(2, 1, rows.length, header.length).setValues(rows);\n  return { ok: true };\n}
 
